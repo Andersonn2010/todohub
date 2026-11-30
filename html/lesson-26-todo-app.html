@@ -394,6 +394,9 @@
         .projectDashboardCard {
             background-color: #ecfeff;
             border-color: #a5f3fc;
+            grid-column: 1 / -1;
+            width: calc((100% - 15px) / 2);
+            justify-self: center;
         }
 
         .dashboardCard h3 {
@@ -928,10 +931,11 @@
     transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
-@m@media (max-width: 600px) {
+@media (max-width: 600px) {
     #projectsScreen {
         padding-left: 16px;
         padding-right: 16px;
+        
     }
 
     .dashboardCards {
@@ -944,6 +948,10 @@
     .dashboardCard {
         padding: 18px;
     }
+    .projectDashboardCard {
+    grid-column: auto;
+    width: 100%;
+}
 }
 
 #projectForm {

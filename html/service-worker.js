@@ -1,5 +1,5 @@
 // Name of our app's cache
-const CACHE_NAME = "todohub-v13";
+const CACHE_NAME = "todohub-v14";
 
 // Files we want to save for offline use
 const FILES_TO_CACHE = [

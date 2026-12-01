@@ -1,5 +1,5 @@
 // Name of our app's cache
-const CACHE_NAME = "todohub-v11";
+const CACHE_NAME = "todohub-v12";
 
 // Files we want to save for offline use
 const FILES_TO_CACHE = [
@@ -66,40 +66,40 @@ self.addEventListener("fetch", function(event) {
 
     event.respondWith(
 
-        fetch(event.request, { cache: "no-store" })
-            .then(function(response) {
+        caches.match(event.request)
 
-                // Save successful network responses
-                // into our current cache
+            .then(function(cachedResponse) {
 
-                if (!response.ok || response.type !== "basic") {
-                    return response;
+                // If the file exists in cache, return it immediately
+                if (cachedResponse) {
+                    return cachedResponse;
                 }
 
-                return caches.open(CACHE_NAME)
+                // Otherwise, fetch it from the internet
+                return fetch(event.request)
 
-                    .then(function(cache) {
+                    .then(function(response) {
 
-                        return cache.put(
-                            event.request,
-                            response.clone()
-                        );
+                        if (!response.ok || response.type !== "basic") {
+                            return response;
+                        }
 
-                    })
+                        let responseToCache = response.clone();
 
-                    .then(function() {
+                        return caches.open(CACHE_NAME)
 
-                        return response;
+                        .then(function(cache) {
 
+                            return cache.put(event.request, responseToCache)
+
+                                .then(function() {
+
+                                    return response;
+
+                                });
+
+                        });
                     });
-
-            })
-
-            .catch(function() {
-
-                // If offline, use the saved version
-
-                return caches.match(event.request);
 
             })
 

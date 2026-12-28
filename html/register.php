@@ -1,0 +1,16 @@
+<?php
+declare(strict_types=1);
+require __DIR__ . "/private-path.php";
+$privateDir = todohub_private_dir();
+require $privateDir . "/bootstrap.php";
+require $privateDir . "/db.php";
+if(!empty($_SESSION["user_id"])){header("Location: dashboard.php");exit;}
+$error="";
+if($_SERVER["REQUEST_METHOD"]==="POST"){
+ require_csrf(); $name=trim($_POST["name"]??""); $email=strtolower(trim($_POST["email"]??"")); $password=$_POST["password"]??""; $confirmPassword=$_POST["confirm_password"]??"";
+ if($name===""||strlen($name)>100||!filter_var($email,FILTER_VALIDATE_EMAIL)||strlen($password)<8){$error="Enter your name, a valid email, and a password with at least 8 characters.";}
+ elseif(!hash_equals($password,$confirmPassword)){$error="The passwords do not match. Please check both fields.";}
+ else{try{$stmt=$pdo->prepare("INSERT INTO users(name,email,password_hash) VALUES(?,?,?)");$stmt->execute([$name,$email,password_hash($password,PASSWORD_DEFAULT)]);session_regenerate_id(true);$_SESSION["user_id"]=(int)$pdo->lastInsertId();$_SESSION["user_name"]=$name;header("Location: dashboard.php");exit;}catch(PDOException $e){if($e->getCode()==="23000")$error="An account with that email already exists.";else throw $e;}}
+}
+?>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Create account · TodoHub</title><link rel="stylesheet" href="auth.css?v=20261228-eye3"><script src="password-toggle.js?v=20261228-eye3" defer></script></head><body><main class="card"><h1>Create your account</h1><p>Keep your TodoHub tasks available when you sign in on another device.</p><?php if($error):?><p class="error" role="alert"><?=htmlspecialchars($error,ENT_QUOTES,"UTF-8")?></p><?php endif?><form method="post"><input type="hidden" name="csrf_token" value="<?=htmlspecialchars(csrf_token(),ENT_QUOTES,"UTF-8")?>"><label for="name">Name</label><input id="name" name="name" autocomplete="name" maxlength="100" required><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required><label for="password">Password</label><div class="password-field"><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><button class="password-toggle" type="button" data-password-toggle aria-controls="password" aria-pressed="false" aria-label="Show password"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle><path class="eye-slash" d="m3 3 18 18"></path></svg></button></div><label for="confirm_password">Confirm password</label><div class="password-field"><input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required><button class="password-toggle" type="button" data-password-toggle aria-controls="confirm_password" aria-pressed="false" aria-label="Show confirm password"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle><path class="eye-slash" d="m3 3 18 18"></path></svg></button></div><button>Create account</button></form><p>Already have an account? <a href="login.php">Sign in</a></p></main></body></html>

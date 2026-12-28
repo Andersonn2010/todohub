@@ -1643,8 +1643,151 @@ taskTime.addEventListener("input", clearTaskMessage);
         let cancelEditButton = document.getElementById("cancelEditButton");
         let editingIndex = null;
 
-        let savedTasks = localStorage.getItem("todoTasks");
+        const account = window.todoHubAccount || null;
+        const taskCacheKey = account ? "todoTasks:user:" + account.userId : "todoTasks";
+        let savedTasks = localStorage.getItem(taskCacheKey);
         let tasks = savedTasks ? JSON.parse(savedTasks) : [];
+        const legacyTaskIds = new Set();
+        const legacyMigrationKey = "todoHubLegacyTasksMigrated";
+        if (account && !localStorage.getItem(legacyMigrationKey)) {
+            const legacyTasksData = localStorage.getItem("todoTasks");
+            if (legacyTasksData) {
+                const legacyTasks = JSON.parse(legacyTasksData);
+                if (Array.isArray(legacyTasks) && legacyTasks.length) {
+                    assignTaskIds(legacyTasks);
+                    const knownIds = new Set(tasks.map(function(task) { return task.id; }));
+                    legacyTasks.forEach(function(task) {
+                        if (!knownIds.has(task.id)) { tasks.push(task); legacyTaskIds.add(task.id); }
+                    });
+                    localStorage.setItem(legacyMigrationKey, String(account.userId));
+                    persistLocalTasks();
+                }
+            }
+        }
+
+        function persistLocalTasks() {
+            localStorage.setItem(taskCacheKey, JSON.stringify(tasks));
+            if (account) localStorage.setItem("todoHubActiveUserId", String(account.userId));
+        }
+
+        function assignTaskIds(items) {
+            items.forEach(function(task) {
+                if (!task.id) task.id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
+            });
+        }
+
+        const pendingDeletesKey = taskCacheKey + ":pending-deletes";
+        const pendingUpsertsKey = taskCacheKey + ":pending-upserts";
+        const replaceAllKey = taskCacheKey + ":replace-all";
+        let syncInProgress = false;
+        let syncAgain = false;
+
+        function readQueue(key) {
+            try { return JSON.parse(localStorage.getItem(key) || "[]"); }
+            catch (error) { return []; }
+        }
+
+        async function syncPendingChanges() {
+            if (!account || !navigator.onLine) return;
+            if (syncInProgress) { syncAgain = true; return; }
+            syncInProgress = true;
+            let completed = false;
+            try {
+                const headers = { "Content-Type": "application/json", "X-CSRF-Token": account.csrfToken };
+                if (localStorage.getItem(replaceAllKey) === "true") {
+                    const replacement = await fetch("api/tasks.php", { method: "POST", headers: headers, body: JSON.stringify({ tasks: tasks, replaceAll: true }) });
+                    if (!replacement.ok) throw new Error("Task changes could not be synced.");
+                    localStorage.removeItem(replaceAllKey);
+                    localStorage.removeItem(pendingDeletesKey);
+                    localStorage.removeItem(pendingUpsertsKey);
+                } else {
+                    let pendingDeletes = readQueue(pendingDeletesKey);
+                    for (const id of pendingDeletes) {
+                        const response = await fetch("api/tasks.php", { method: "DELETE", headers: headers, body: JSON.stringify({ id: id }) });
+                        if (!response.ok) throw new Error("A deleted task could not be synced.");
+                        pendingDeletes = pendingDeletes.filter(function(item) { return item !== id; });
+                        localStorage.setItem(pendingDeletesKey, JSON.stringify(pendingDeletes));
+                    }
+                    let pendingUpserts = readQueue(pendingUpsertsKey);
+                    for (const id of pendingUpserts) {
+                        const task = tasks.find(function(item) { return item.id === id; });
+                        if (!task) { pendingUpserts = pendingUpserts.filter(function(item) { return item !== id; }); localStorage.setItem(pendingUpsertsKey, JSON.stringify(pendingUpserts)); continue; }
+                        const response = await fetch("api/tasks.php", { method: "POST", headers: headers, body: JSON.stringify(task) });
+                        if (!response.ok) throw new Error("A task could not be synced.");
+                        pendingUpserts = pendingUpserts.filter(function(item) { return item !== id; });
+                        localStorage.setItem(pendingUpsertsKey, JSON.stringify(pendingUpserts));
+                    }
+                }
+                completed = true;
+            } catch (error) { console.error("TodoHub sync:", error); }
+            finally {
+                syncInProgress = false;
+                if (completed && syncAgain) { syncAgain = false; syncPendingChanges(); }
+            }
+        }
+
+        function queueTaskUpsert(task) {
+            if (!account || !task.id) return;
+            const ids = readQueue(pendingUpsertsKey);
+            if (!ids.includes(task.id)) ids.push(task.id);
+            localStorage.setItem(pendingUpsertsKey, JSON.stringify(ids));
+        }
+
+        legacyTaskIds.forEach(function(id) { queueTaskUpsert(tasks.find(function(task) { return task.id === id; })); });
+
+        function sendTask(task) {
+            persistLocalTasks();
+            queueTaskUpsert(task);
+            syncPendingChanges();
+        }
+
+        function removeCloudTask(task) {
+            if (!account || !task.id) return;
+            const deletes = readQueue(pendingDeletesKey);
+            if (!deletes.includes(task.id)) deletes.push(task.id);
+            localStorage.setItem(pendingDeletesKey, JSON.stringify(deletes));
+            localStorage.setItem(pendingUpsertsKey, JSON.stringify(readQueue(pendingUpsertsKey).filter(function(id) { return id !== task.id; })));
+            syncPendingChanges();
+        }
+
+        function saveTaskCollection(replaceAll) {
+            assignTaskIds(tasks);
+            persistLocalTasks();
+            if (replaceAll) localStorage.setItem(replaceAllKey, "true");
+            else tasks.forEach(queueTaskUpsert);
+            syncPendingChanges();
+        }
+
+        window.addEventListener("online", syncPendingChanges);
+
+        async function loadAccountTasks() {
+            if (!account) return;
+            try {
+                const response = await fetch("api/tasks.php", { cache: "no-store" });
+                if (response.status === 401) { window.location.href = "login.php"; return; }
+                if (!response.ok) throw new Error("Could not load your online tasks.");
+                const data = await response.json();
+                const serverTasks = Array.isArray(data.tasks) ? data.tasks : [];
+                assignTaskIds(tasks);
+                legacyTaskIds.forEach(function(id) { queueTaskUpsert(tasks.find(function(task) { return task.id === id; })); });
+                if (serverTasks.length === 0) {
+                    persistLocalTasks();
+                    tasks.forEach(queueTaskUpsert);
+                } else {
+                    const localById = new Map(tasks.map(function(task) { return [task.id, task]; }));
+                    const pendingIds = new Set(readQueue(pendingUpsertsKey));
+                    const pendingDeleteIds = new Set(readQueue(pendingDeletesKey));
+                    const visibleServerTasks = serverTasks.filter(function(task) { return !pendingDeleteIds.has(task.id); });
+                    tasks = visibleServerTasks.map(function(task) { return pendingIds.has(task.id) && localById.has(task.id) ? localById.get(task.id) : task; });
+                    const serverIds = new Set(visibleServerTasks.map(function(task) { return task.id; }));
+                    localById.forEach(function(task, id) { if (pendingIds.has(id) && !serverIds.has(id)) tasks.push(task); });
+                    persistLocalTasks();
+                }
+                displayTasks();
+                displayFilteredTasks();
+                syncPendingChanges();
+            } catch (error) { console.error("TodoHub account sync:", error); }
+        }
 
         function displayTasks() {
             taskList.innerHTML = "";
@@ -1659,7 +1802,8 @@ taskTime.addEventListener("input", clearTaskMessage);
 
                 completeCheckbox.addEventListener("change", function() {
                     task.completed = completeCheckbox.checked;
-                    localStorage.setItem("todoTasks", JSON.stringify(tasks));
+                    persistLocalTasks();
+                    sendTask(task);
                     displayTasks();
                     displayFilteredTasks();
                 });
@@ -1741,8 +1885,9 @@ taskInfo.appendChild(taskMeta);
                 deleteButton.title = "Delete task";
 
                 deleteButton.addEventListener("click", function() {
+                    removeCloudTask(tasks[index]);
                     tasks.splice(index, 1);
-                    localStorage.setItem("todoTasks", JSON.stringify(tasks));
+                    persistLocalTasks();
                     displayTasks();
                     displayFilteredTasks();
                 });
@@ -1849,7 +1994,8 @@ taskInfo.appendChild(taskMeta);
 
                     playReminderSound();
                     task.reminderSent = true;
-                    localStorage.setItem("todoTasks", JSON.stringify(tasks));
+                    persistLocalTasks();
+                    sendTask(task);
                 }
 
                 if (
@@ -1864,7 +2010,8 @@ taskInfo.appendChild(taskMeta);
 
                     playReminderSound();
                     task.overdueAlertSent = true;
-                    localStorage.setItem("todoTasks", JSON.stringify(tasks));
+                    persistLocalTasks();
+                    sendTask(task);
                 }
             });
         }
@@ -1885,6 +2032,7 @@ taskInfo.appendChild(taskMeta);
 
         displayTasks();
         displayFilteredTasks();
+        loadAccountTasks();
         setInterval(checkTaskReminders, 15000);
 
         saveEditButton.addEventListener("click", function() {
@@ -1900,7 +2048,8 @@ taskInfo.appendChild(taskMeta);
             tasks[editingIndex].date = updatedDate;
             tasks[editingIndex].time = updatedTime;
 
-            localStorage.setItem("todoTasks", JSON.stringify(tasks));
+            persistLocalTasks();
+            sendTask(tasks[editingIndex]);
             editTaskForm.classList.remove("active");
             editingIndex = null;
 
@@ -1932,6 +2081,7 @@ taskInfo.appendChild(taskMeta);
         }
 
             let newTask = {
+                id: (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); }),
                 text: task,
                 date: date,
                 time: time,
@@ -1939,7 +2089,8 @@ taskInfo.appendChild(taskMeta);
             };
 
             tasks.push(newTask);
-            localStorage.setItem("todoTasks", JSON.stringify(tasks));
+            persistLocalTasks();
+            sendTask(newTask);
             displayTasks();
             displayFilteredTasks();
 
@@ -2011,8 +2162,14 @@ taskInfo.appendChild(taskMeta);
                     return;
                 }
 
-                tasks = importedTasks;
-                localStorage.setItem("todoTasks", JSON.stringify(tasks));
+                assignTaskIds(importedTasks);
+                let mergedTasks = tasks.slice();
+                let knownTaskIds = new Set(mergedTasks.map(function(task) { return task.id; }));
+                importedTasks.forEach(function(task) {
+                    if (!knownTaskIds.has(task.id)) { mergedTasks.push(task); knownTaskIds.add(task.id); }
+                });
+                tasks = mergedTasks;
+                saveTaskCollection(true);
                 displayTasks();
                 displayFilteredTasks();
                 showAppMessage("Tasks imported successfully!");
@@ -2023,7 +2180,6 @@ taskInfo.appendChild(taskMeta);
 
         clearTasksButton.addEventListener("click", function() {
             clearConfirmation.style.display = "flex";
-            localStorage.setItem("todoTasks", JSON.stringify(tasks));
         });
 
         cancelClearButton.addEventListener("click", function() {
@@ -2032,7 +2188,13 @@ taskInfo.appendChild(taskMeta);
 
         confirmClearButton.addEventListener("click", function() {
             tasks = [];
-            localStorage.setItem("todoTasks", JSON.stringify(tasks));
+            persistLocalTasks();
+            if (account) {
+                localStorage.setItem(replaceAllKey, "true");
+                localStorage.removeItem(pendingDeletesKey);
+                localStorage.removeItem(pendingUpsertsKey);
+                syncPendingChanges();
+            }
             displayTasks();
             displayFilteredTasks();
             clearConfirmation.style.display = "none";

@@ -1,9 +1,8 @@
 // Name of our app's cache
-const CACHE_NAME = "todohub-v14";
+const CACHE_NAME = "todohub-v17";
 
 // Files we want to save for offline use
 const FILES_TO_CACHE = [
-    "./lesson-26-todo-app.html",
     "./manifest.webmanifest",
     "./todohub-logo.svg"
 ];
@@ -61,6 +60,21 @@ self.addEventListener("fetch", function(event) {
         event.request.method !== "GET" ||
         new URL(event.request.url).origin !== self.location.origin
     ) {
+        return;
+    }
+
+    const requestUrl = new URL(event.request.url);
+    // PHP pages and the app entry must reach the server; never cache session pages.
+    if (requestUrl.pathname.endsWith(".php") || requestUrl.pathname === "/") {
+        event.respondWith(fetch(event.request));
+        return;
+    }
+    if (requestUrl.pathname.endsWith("/lesson-26-todo-app.html")) {
+        event.respondWith(fetch(event.request).then(function(response) {
+            if (!response.ok || /no-store/i.test(response.headers.get("Cache-Control") || "")) return response;
+            const copy = response.clone();
+            return caches.open(CACHE_NAME).then(function(cache) { return cache.put(event.request, copy).then(function() { return response; }); });
+        }));
         return;
     }
 
